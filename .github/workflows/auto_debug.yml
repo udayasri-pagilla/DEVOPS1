@@ -1,67 +1,58 @@
-name: CI with Auto-Debug
+import os
+from pathlib import Path
+import re
+import subprocess
+import argparse
 
-on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
+parser = argparse.ArgumentParser()
+parser.add_argument("--test-output-file", required=True)
+parser.add_argument("--branch", default="auto-debug/mock")
+parser.add_argument("--dry-run", action="store_true")
+parser.add_argument("--mock", action="store_true")
+args = parser.parse_args()
 
-permissions:
-  contents: write
-  pull-requests: write
-  checks: write
+def apply_patch_from_unified():
+    file_path = Path("src/add.js")
+    if not file_path.exists():
+        print("Target file not found!")
+        return False
 
-jobs:
-  tests:
-    runs-on: ubuntu-latest
-    outputs:
-      test_exitcode: ${{ steps.run_tests.outputs.exitcode }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "18"
-      - name: Install dependencies
-        run: npm ci
-      - name: Run tests
-        id: run_tests
-        continue-on-error: true
-        run: |
-          npm test 2>&1 | tee test_output.txt
-          echo "::set-output name=exitcode::${PIPESTATUS[0]}"
-          echo "::set-output name=output::$(base64 -w0 test_output.txt)"
-      - name: Upload test output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-output
-          path: test_output.txt
+    content = file_path.read_text()
+    
+    # Robust regex replacement for add()
+    new_content = re.sub(
+        r"function add\(.*?\)[\s\S]*?\}",
+        "function add(a, b) {\n  // FIX: correct operation should be addition\n  return a + b;\n}\n",
+        content
+    )
 
-  auto-debug:
-    needs: tests
-    runs-on: ubuntu-latest
-    if: needs.tests.outputs.test_exitcode != '0'
-    env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPOSITORY: ${{ github.repository }}
-      GITHUB_ACTOR: ${{ github.actor }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download test output
-        uses: actions/download-artifact@v4
-        with:
-          name: test-output
-      - name: Prepare Python environment
-        run: |
-          python3 -m pip install --upgrade pip
-          pip install openai PyGithub
-      - name: Run auto-debug script
-        id: autodbg
-        run: |
-          chmod +x .github/scripts/auto_debug.py
-          # In CI you'd run without --mock and with OPENAI_API_KEY set.
-          python3 .github/scripts/auto_debug.py --test-output-file test_output.txt --branch "auto-debug/${GITHUB_SHA::7}" --dry-run true
-      - name: Post status
-        run: echo "Auto-debug job finished (dry-run in this workflow)."
+    file_path.write_text(new_content)
+    print(f"Patch applied to {file_path}")
+    return True
+
+def run_tests():
+    print("Running tests after applying patch...")
+    with open("test_output.txt", "w") as f:
+        result = subprocess.run(["npm", "test"], stdout=f, stderr=subprocess.STDOUT, shell=True)
+    print("Tests completed. Output saved to test_output.txt")
+
+def main():
+    print("LLM root cause: add() used subtraction instead of addition, causing tests expecting sum to fail.")
+
+    if args.mock:
+        print("Applying patch (mock mode)...")
+        success = apply_patch_from_unified()
+        if not success:
+            print("Patch failed")
+            return
+
+    # Git commit (Windows-friendly)
+    if not args.dry_run:
+        subprocess.run(["git", "checkout", "-b", args.branch], shell=True)
+        subprocess.run(["git", "add", "src/add.js"], shell=True)
+        subprocess.run(["git", "commit", "-m", "Apply suggested patch (mock)"], shell=True)
+
+    run_tests()
+
+if __name__ == "__main__":
+    main()

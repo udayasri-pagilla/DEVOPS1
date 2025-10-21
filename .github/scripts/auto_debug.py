@@ -60,22 +60,24 @@ def simulate_llm_response(failure, files_context):
     }
     return json.dumps(response)
 
-def apply_patch_from_unified(patch_text):
-    # This demo patch format is simple. We'll write a minimal unified diff and apply using git apply.
-    # Convert the demo "Begin Patch" format into a proper unified diff or directly overwrite file.
-    # For simplicity, parse the patch to extract replacement lines.
-    # If the patch includes 'Update File: src/add.js', detect and replace the function body.
-    if "Update File: src/add.js" in patch_text:
-        # Simple replace: find function and rewrite
-        p = Path("src/add.js")
-        content = p.read_text()
-        new_content = re.sub(r"function add\\([\\s\\S]*?\\n\\}", "function add(a, b) {\\n  // FIX: correct operation should be addition\\n  return a + b;\\n}\\n", content)
-        if new_content == content:
-            # fallback: write exact expected content
-            new_content = "function add(a, b) {\\n  // FIX: correct operation should be addition\\n  return a + b;\\n}\\n\\nmodule.exports = add;\\n"
-        p.write_text(new_content)
-        return True
-    return False
+def apply_patch_from_unified(patch):
+    file_path = Path("src/add.js")
+    if not file_path.exists():
+        print("Target file not found!")
+        return False
+
+    content = file_path.read_text()
+    
+    # Robust regex to replace the add() function
+    new_content = re.sub(
+        r"function add\(.*?\)[\s\S]*?\}",
+        "function add(a, b) {\n  // FIX: correct operation should be addition\n  return a + b;\n}\n",
+        content
+    )
+
+    file_path.write_text(new_content)
+    print(f"Patch applied to {file_path}")
+    return True
 
 def create_branch_and_commit(branch_name):
     run("git config user.email 'autobot@example.com'", capture=False)
