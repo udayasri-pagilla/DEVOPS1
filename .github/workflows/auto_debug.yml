@@ -1,0 +1,67 @@
+name: CI with Auto-Debug
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    outputs:
+      test_exitcode: ${{ steps.run_tests.outputs.exitcode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests
+        id: run_tests
+        continue-on-error: true
+        run: |
+          npm test 2>&1 | tee test_output.txt
+          echo "::set-output name=exitcode::${PIPESTATUS[0]}"
+          echo "::set-output name=output::$(base64 -w0 test_output.txt)"
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output
+          path: test_output.txt
+
+  auto-debug:
+    needs: tests
+    runs-on: ubuntu-latest
+    if: needs.tests.outputs.test_exitcode != '0'
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPOSITORY: ${{ github.repository }}
+      GITHUB_ACTOR: ${{ github.actor }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download test output
+        uses: actions/download-artifact@v4
+        with:
+          name: test-output
+      - name: Prepare Python environment
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install openai PyGithub
+      - name: Run auto-debug script
+        id: autodbg
+        run: |
+          chmod +x .github/scripts/auto_debug.py
+          # In CI you'd run without --mock and with OPENAI_API_KEY set.
+          python3 .github/scripts/auto_debug.py --test-output-file test_output.txt --branch "auto-debug/${GITHUB_SHA::7}" --dry-run true
+      - name: Post status
+        run: echo "Auto-debug job finished (dry-run in this workflow)."
